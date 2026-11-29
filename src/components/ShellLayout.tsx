@@ -138,7 +138,7 @@ export function ShellLayout({ children }: { children: React.ReactNode }) {
   const activeThemeDef = ECHO_THEMES.find((t) => t.id === theme) || ECHO_THEMES[0];
 
   return (
-    <div className="min-h-dvh w-full max-w-full overflow-x-clip bg-transparent text-ink flex">
+    <div className="min-h-[var(--echo-viewport-height,100dvh)] w-full max-w-full overflow-x-clip bg-transparent text-ink flex">
       {/* Desktop Left Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-hairline bg-shell">
         <div className="h-16 px-6 flex items-center justify-between border-b border-hairline">
@@ -257,7 +257,7 @@ export function ShellLayout({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 w-full lg:pl-64 flex flex-col min-h-dvh">
+      <div className="flex-1 min-w-0 w-full lg:pl-64 flex flex-col min-h-[var(--echo-viewport-height,100dvh)]">
         {/* Sticky Top Bar (compact <= 56px on mobile, opaque shell so scrolled text never bleeds through) */}
         <header
           data-echo-header
@@ -429,7 +429,7 @@ export function ShellLayout({ children }: { children: React.ReactNode }) {
       {/* UNIFIED SEARCH MODAL */}
       {searchOpen && (
         <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-start justify-center p-3 sm:p-4 pt-4 sm:pt-16 overflow-y-auto">
-          <div className="w-full max-w-xl rounded-2xl border border-hairline-strong bg-surface overflow-hidden max-h-[calc(100dvh-2rem)] flex flex-col">
+          <div className="w-full max-w-xl rounded-2xl border border-hairline-strong bg-surface overflow-hidden max-h-[calc(var(--echo-viewport-height,100dvh)-2rem)] flex flex-col">
             <div className="flex items-center gap-3 px-4 py-3 border-b border-hairline shrink-0">
               <Search className="w-4 h-4 text-sky-500 dark:text-sky-400 shrink-0" />
               <input

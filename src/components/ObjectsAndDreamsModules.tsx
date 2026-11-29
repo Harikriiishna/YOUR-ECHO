@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar as CalendarIcon,
+  Check,
   Download,
   Edit3,
   Globe,
   Link2,
+  Loader2,
   Lock,
   Moon,
   Plus,
@@ -20,6 +22,15 @@ import dreamNebulaImg from '../assets/images/echo_dream_nebula_1795260972846.jpg
 import heirloomWatchImg from '../assets/images/echo_heirloom_watch_1795260972446.jpg';
 import { useEcho } from '../context/EchoContext';
 import { apiRequest, readOfflineCache, saveOfflineCache } from '../lib/api';
+import {
+  buildEntryDraftKey,
+  clearEntryDraft,
+  formatDraftSavedTime,
+  hasMeaningfulDreamDraft,
+  readEntryDraft,
+  writeEntryDraft,
+  type DreamEntryDraft,
+} from '../lib/entryDrafts';
 import type { DreamItem, EchoObject, MemoryItem } from '../types/echo';
 import { AuthMedia, MediaPicker, SafeImage, VoiceRecorder } from './MediaElements';
 
@@ -654,7 +665,7 @@ export function LifeBehindObjectsModule() {
 }
 
 export function DreamArchiveModule() {
-  const { focusItemId, isOnline, queueMutation, quickCaptureTarget, setQuickCaptureTarget } = useEcho();
+  const { user, focusItemId, isOnline, queueMutation, quickCaptureTarget, setQuickCaptureTarget } = useEcho();
   const [dreams, setDreams] = useState<DreamItem[]>([]);
   const [patterns, setPatterns] = useState<{
     totalDreams: number;
@@ -685,6 +696,23 @@ export function DreamArchiveModule() {
   const [aiBusy, setAiBusy] = useState(false);
   const [savingDream, setSavingDream] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [draftStatus, setDraftStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
+  const [restoredDraftNotice, setRestoredDraftNotice] = useState<string | null>(null);
+  const dreamDraftKey = buildEntryDraftKey('dream', user?.id, 'new');
+  const [savedDreamDraftPreview, setSavedDreamDraftPreview] = useState<DreamEntryDraft | null>(() =>
+    readEntryDraft<DreamEntryDraft>(buildEntryDraftKey('dream', user?.id, 'new'))
+  );
+  const pendingDreamDraftFlushRef = useRef<(() => void) | null>(null);
+
+  const refreshDreamDraftPreview = () => {
+    setSavedDreamDraftPreview(readEntryDraft<DreamEntryDraft>(dreamDraftKey));
+  };
+
+  useEffect(() => {
+    refreshDreamDraftPreview();
+  }, [dreamDraftKey]);
 
   const loadDreams = async () => {
     setLoading(true);
@@ -717,7 +745,104 @@ export function DreamArchiveModule() {
     void loadDreams();
   }, [categoryFilter, recurringOnly]);
 
-  const openNewDreamEditor = () => {
+  useEffect(() => {
+    if (!editorOpen) {
+      pendingDreamDraftFlushRef.current = null;
+      return;
+    }
+
+    const draftBody = {
+      editingId: null,
+      title,
+      content,
+      dreamDate,
+      emotion,
+      location,
+      category,
+      vividness,
+      isRecurring,
+      tagsInput,
+      imageMediaId,
+      voiceMediaId,
+      aiReflection,
+    };
+
+    const persistNow = () => {
+      if (hasMeaningfulDreamDraft(draftBody)) {
+        const nowIso = new Date().toISOString();
+        const savedOk = writeEntryDraft<DreamEntryDraft>(dreamDraftKey, {
+          version: 1,
+          updatedAt: nowIso,
+          ...draftBody,
+        });
+        if (savedOk) {
+          setDraftStatus('saved');
+          setDraftSavedAt(nowIso);
+          refreshDreamDraftPreview();
+        }
+      } else {
+        clearEntryDraft(dreamDraftKey);
+        setDraftStatus('idle');
+        setDraftSavedAt(null);
+        setSavedDreamDraftPreview(null);
+      }
+    };
+
+    pendingDreamDraftFlushRef.current = persistNow;
+
+    if (!hasMeaningfulDreamDraft(draftBody)) {
+      clearEntryDraft(dreamDraftKey);
+      setDraftStatus('idle');
+      setDraftSavedAt(null);
+      setSavedDreamDraftPreview(null);
+      return;
+    }
+
+    setDraftStatus('saving');
+    const timer = window.setTimeout(() => {
+      persistNow();
+    }, 550);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    editorOpen,
+    dreamDraftKey,
+    title,
+    content,
+    dreamDate,
+    emotion,
+    location,
+    category,
+    vividness,
+    isRecurring,
+    tagsInput,
+    imageMediaId,
+    voiceMediaId,
+    aiReflection,
+  ]);
+
+  useEffect(() => {
+    const flushOnLeave = () => {
+      pendingDreamDraftFlushRef.current?.();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        pendingDreamDraftFlushRef.current?.();
+      }
+    };
+    window.addEventListener('pagehide', flushOnLeave);
+    window.addEventListener('beforeunload', flushOnLeave);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushOnLeave);
+      window.removeEventListener('beforeunload', flushOnLeave);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
+
+  const resetBlankDreamFields = () => {
     setTitle('');
     setContent('');
     setDreamDate(new Date().toLocaleDateString('en-CA'));
@@ -730,7 +855,57 @@ export function DreamArchiveModule() {
     setImageMediaId(null);
     setVoiceMediaId(null);
     setAiReflection('');
+  };
+
+  const closeDreamEditor = () => {
+    pendingDreamDraftFlushRef.current?.();
+    setEditorOpen(false);
+    refreshDreamDraftPreview();
+  };
+
+  const discardDreamDraft = () => {
+    clearEntryDraft(dreamDraftKey);
+    resetBlankDreamFields();
+    setDraftStatus('idle');
+    setDraftSavedAt(null);
+    setRestoredDraftNotice(null);
+    setSavedDreamDraftPreview(null);
+  };
+
+  const openNewDreamEditor = () => {
     setError(null);
+    const existingDraft = readEntryDraft<DreamEntryDraft>(dreamDraftKey);
+    if (existingDraft && hasMeaningfulDreamDraft(existingDraft)) {
+      setTitle(existingDraft.title || '');
+      setContent(existingDraft.content || '');
+      setDreamDate(existingDraft.dreamDate || new Date().toLocaleDateString('en-CA'));
+      setEmotion(existingDraft.emotion || 'Wonder');
+      setLocation(existingDraft.location || '');
+      setCategory(existingDraft.category || 'Lucid');
+      setVividness(
+        typeof existingDraft.vividness === 'number' && Number.isFinite(existingDraft.vividness)
+          ? Math.min(Math.max(existingDraft.vividness, 1), 5)
+          : 3
+      );
+      setIsRecurring(Boolean(existingDraft.isRecurring));
+      setTagsInput(existingDraft.tagsInput || '');
+      setImageMediaId(existingDraft.imageMediaId || null);
+      setVoiceMediaId(existingDraft.voiceMediaId || null);
+      setAiReflection(existingDraft.aiReflection || '');
+      setDraftStatus('saved');
+      setDraftSavedAt(existingDraft.updatedAt);
+      const savedLabel = formatDraftSavedTime(existingDraft.updatedAt);
+      setRestoredDraftNotice(
+        savedLabel
+          ? `Restored your auto-saved dream draft (${savedLabel}).`
+          : 'Restored your auto-saved dream draft.'
+      );
+    } else {
+      resetBlankDreamFields();
+      setDraftStatus('idle');
+      setDraftSavedAt(null);
+      setRestoredDraftNotice(null);
+    }
     setEditorOpen(true);
   };
 
@@ -796,6 +971,13 @@ export function DreamArchiveModule() {
           payload,
           label: `Dream: ${payload.title}`,
         });
+        clearEntryDraft(dreamDraftKey);
+        resetBlankDreamFields();
+        setDraftStatus('idle');
+        setDraftSavedAt(null);
+        setRestoredDraftNotice(null);
+        setSavedDreamDraftPreview(null);
+        setNotice(`Offline mode — "${payload.title}" was queued and will sync automatically when you're back online.`);
         setEditorOpen(false);
         return;
       }
@@ -804,15 +986,13 @@ export function DreamArchiveModule() {
         method: 'POST',
         body: JSON.stringify(payload),
       });
-      setTitle('');
-      setContent('');
-      setLocation('');
-      setTagsInput('');
-      setIsRecurring(false);
-      setVividness(3);
-      setAiReflection('');
-      setImageMediaId(null);
-      setVoiceMediaId(null);
+      clearEntryDraft(dreamDraftKey);
+      resetBlankDreamFields();
+      setDraftStatus('idle');
+      setDraftSavedAt(null);
+      setRestoredDraftNotice(null);
+      setSavedDreamDraftPreview(null);
+      setNotice(null);
       setEditorOpen(false);
       await loadDreams();
     } catch (err) {
@@ -880,6 +1060,55 @@ export function DreamArchiveModule() {
           <button type="button" onClick={() => setError(null)} className="shrink-0 hover:opacity-80">
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {notice && (
+        <div className="rounded-xl border border-indigo-400/35 bg-indigo-500/10 px-4 py-2.5 text-xs text-indigo-800 dark:text-indigo-200 flex items-center justify-between gap-2">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} className="shrink-0 hover:opacity-80">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {!editorOpen && savedDreamDraftPreview && hasMeaningfulDreamDraft(savedDreamDraftPreview) && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+          <div className="min-w-0 space-y-0.5">
+            <div className="font-semibold text-emerald-800 dark:text-emerald-200 flex items-center gap-1.5">
+              <Check className="w-3.5 h-3.5 shrink-0" />
+              <span>Unsaved dream draft preserved automatically</span>
+              {formatDraftSavedTime(savedDreamDraftPreview.updatedAt) && (
+                <span className="font-mono text-[11px] font-normal opacity-80">
+                  · {formatDraftSavedTime(savedDreamDraftPreview.updatedAt)}
+                </span>
+              )}
+            </div>
+            <p className="text-ink-secondary truncate">
+              {savedDreamDraftPreview.title.trim() ||
+                savedDreamDraftPreview.content.trim().slice(0, 90) ||
+                'Dream entry ready to resume'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                clearEntryDraft(dreamDraftKey);
+                setSavedDreamDraftPreview(null);
+              }}
+              className="rounded-lg border border-hairline-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary hover:text-ink"
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              onClick={openNewDreamEditor}
+              className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+            >
+              Resume Draft
+            </button>
+          </div>
         </div>
       )}
 
@@ -1074,12 +1303,60 @@ export function DreamArchiveModule() {
       {editorOpen && (
         <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
           <form onSubmit={handleSaveDream} className="w-full max-w-2xl rounded-2xl border border-hairline-strong bg-surface p-4 sm:p-6 space-y-4 my-4 sm:my-8">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-xl font-bold text-ink">Record a Dream</h2>
-              <button type="button" onClick={() => setEditorOpen(false)} className="text-ink-muted hover:text-ink">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <h2 className="font-display text-xl font-bold text-ink">Record a Dream</h2>
+                {draftStatus !== 'idle' && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-medium">
+                      {draftStatus === 'saving' ? (
+                        <>
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          Auto-saving draft...
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-3 h-3" />
+                          Draft auto-saved locally
+                          {formatDraftSavedTime(draftSavedAt)
+                            ? ` · ${formatDraftSavedTime(draftSavedAt)}`
+                            : ''}
+                        </>
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={discardDreamDraft}
+                      className="text-ink-muted hover:text-rose-500 underline underline-offset-2"
+                    >
+                      Discard draft
+                    </button>
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={closeDreamEditor}
+                aria-label="Close dream editor"
+                className="text-ink-muted hover:text-ink shrink-0 p-1"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {restoredDraftNotice && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
+                <span>{restoredDraftNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setRestoredDraftNotice(null)}
+                  className="shrink-0 hover:opacity-80"
+                  aria-label="Dismiss restored dream draft notice"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <input
@@ -1200,7 +1477,7 @@ export function DreamArchiveModule() {
             {error && <p className="text-xs text-rose-600 dark:text-rose-300">{error}</p>}
 
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setEditorOpen(false)} className="px-4 py-2 text-xs text-ink-secondary">
+              <button type="button" onClick={closeDreamEditor} className="px-4 py-2 text-xs text-ink-secondary">
                 Cancel
               </button>
               <button

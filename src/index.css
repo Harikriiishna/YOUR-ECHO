@@ -300,6 +300,27 @@
     scroll-margin-bottom: calc(96px + var(--echo-keyboard-inset, 0px));
   }
 
+  textarea {
+    scroll-margin-bottom: calc(120px + var(--echo-keyboard-inset, 0px));
+  }
+
+  .fixed.inset-0.overflow-y-auto {
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom), var(--echo-keyboard-inset, 0px));
+  }
+
+  html[data-echo-keyboard-open="true"] .fixed.inset-0 {
+    top: var(--echo-viewport-offset-top, 0px);
+    bottom: auto;
+    height: var(--echo-viewport-height, 100dvh);
+    max-height: var(--echo-viewport-height, 100dvh);
+  }
+
+  html[data-echo-keyboard-open="true"] .fixed.inset-0.overflow-y-auto {
+    align-items: flex-start;
+    padding-top: max(0.75rem, env(safe-area-inset-top));
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  }
+
   button,
   a,
   input,

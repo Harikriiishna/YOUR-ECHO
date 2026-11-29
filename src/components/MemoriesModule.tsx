@@ -32,6 +32,15 @@ import {
   startBrowserSpeechCapture,
   type LiveSpeechCaptureSession,
 } from '../lib/browserSpeech';
+import {
+  buildEntryDraftKey,
+  clearEntryDraft,
+  formatDraftSavedTime,
+  hasMeaningfulMemoryDraft,
+  readEntryDraft,
+  writeEntryDraft,
+  type MemoryEntryDraft,
+} from '../lib/entryDrafts';
 import type { MediaMeta, MemoryCollection, MemoryItem } from '../types/echo';
 import { AuthMedia, MediaPicker, VoiceRecorder } from './MediaElements';
 import { MemoriesMapView } from './MemoriesMapView';
@@ -223,6 +232,14 @@ export function MemoriesModule() {
   const [locatingGps, setLocatingGps] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [draftStatus, setDraftStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
+  const [restoredDraftNotice, setRestoredDraftNotice] = useState<string | null>(null);
+  const [savedNewDraftPreview, setSavedNewDraftPreview] = useState<MemoryEntryDraft | null>(() =>
+    readEntryDraft<MemoryEntryDraft>(buildEntryDraftKey('memory', user?.id, 'new'))
+  );
+  const editingTargetMemoryRef = useRef<MemoryItem | null>(null);
+  const pendingDraftFlushRef = useRef<(() => void) | null>(null);
 
   // Voice-to-Memory (SpeechRecognition) Auto-Save State
   const [voiceAutoPhase, setVoiceAutoPhase] = useState<'idle' | 'recording' | 'saving'>('idle');
@@ -240,6 +257,17 @@ export function MemoriesModule() {
 
   const [newCollectionName, setNewCollectionName] = useState('');
   const [newCollectionDesc, setNewCollectionDesc] = useState('');
+
+  const newMemoryDraftKey = buildEntryDraftKey('memory', user?.id, 'new');
+  const activeMemoryDraftKey = buildEntryDraftKey('memory', user?.id, editingId || 'new');
+
+  const refreshSavedNewDraftPreview = () => {
+    setSavedNewDraftPreview(readEntryDraft<MemoryEntryDraft>(newMemoryDraftKey));
+  };
+
+  useEffect(() => {
+    refreshSavedNewDraftPreview();
+  }, [newMemoryDraftKey]);
 
   const loadMemories = async () => {
     setLoading(true);
@@ -668,6 +696,11 @@ export function MemoriesModule() {
         body: JSON.stringify(payload),
       });
 
+      clearEntryDraft(activeMemoryDraftKey);
+      setDraftStatus('idle');
+      setDraftSavedAt(null);
+      setRestoredDraftNotice(null);
+      refreshSavedNewDraftPreview();
       setEditorOpen(false);
       setVoiceLiveTranscript('');
       setVoiceAutoSeconds(0);
@@ -686,16 +719,128 @@ export function MemoriesModule() {
     }
   };
 
-  const closeEditor = () => {
-    cancelVoiceAutoCapture();
-    setVoiceAutoError(null);
-    setEditorOpen(false);
-  };
+  useEffect(() => {
+    if (!editorOpen || voiceAutoPhase !== 'idle') {
+      pendingDraftFlushRef.current = null;
+      return;
+    }
 
-  const openNewEditor = (options?: { autoStartVoice?: boolean }) => {
-    cancelVoiceAutoCapture();
-    setVoiceAutoError(null);
-    setEditingId(null);
+    const draftBody = {
+      editingId,
+      title,
+      content,
+      memoryDate,
+      locationName,
+      latitude,
+      longitude,
+      mood,
+      category,
+      customCategory,
+      editorTags,
+      editorTagDraft,
+      peopleInput,
+      collectionId,
+      aiExcluded,
+      aiSummary,
+      sentimentTone,
+      emotionalImpact,
+      sentimentScore,
+      sentimentRationale,
+      attachedMedia,
+    };
+
+    const persistNow = () => {
+      if (hasMeaningfulMemoryDraft(draftBody)) {
+        const nowIso = new Date().toISOString();
+        const savedOk = writeEntryDraft<MemoryEntryDraft>(activeMemoryDraftKey, {
+          version: 1,
+          updatedAt: nowIso,
+          ...draftBody,
+        });
+        if (savedOk) {
+          setDraftStatus('saved');
+          setDraftSavedAt(nowIso);
+          if (!editingId) {
+            refreshSavedNewDraftPreview();
+          }
+        }
+      } else {
+        clearEntryDraft(activeMemoryDraftKey);
+        setDraftStatus('idle');
+        setDraftSavedAt(null);
+        if (!editingId) {
+          setSavedNewDraftPreview(null);
+        }
+      }
+    };
+
+    pendingDraftFlushRef.current = persistNow;
+
+    if (!hasMeaningfulMemoryDraft(draftBody)) {
+      clearEntryDraft(activeMemoryDraftKey);
+      setDraftStatus('idle');
+      setDraftSavedAt(null);
+      if (!editingId) {
+        setSavedNewDraftPreview(null);
+      }
+      return;
+    }
+
+    setDraftStatus('saving');
+    const timer = window.setTimeout(() => {
+      persistNow();
+    }, 550);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    editorOpen,
+    voiceAutoPhase,
+    activeMemoryDraftKey,
+    editingId,
+    title,
+    content,
+    memoryDate,
+    locationName,
+    latitude,
+    longitude,
+    mood,
+    category,
+    customCategory,
+    editorTags,
+    editorTagDraft,
+    peopleInput,
+    collectionId,
+    aiExcluded,
+    aiSummary,
+    sentimentTone,
+    emotionalImpact,
+    sentimentScore,
+    sentimentRationale,
+    attachedMedia,
+  ]);
+
+  useEffect(() => {
+    const flushOnLeave = () => {
+      pendingDraftFlushRef.current?.();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        pendingDraftFlushRef.current?.();
+      }
+    };
+    window.addEventListener('pagehide', flushOnLeave);
+    window.addEventListener('beforeunload', flushOnLeave);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushOnLeave);
+      window.removeEventListener('beforeunload', flushOnLeave);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
+
+  const applyBlankMemoryFields = () => {
     setTitle('');
     setContent('');
     setMemoryDate(new Date().toLocaleDateString('en-CA'));
@@ -716,15 +861,9 @@ export function MemoriesModule() {
     setSentimentScore(null);
     setSentimentRationale('');
     setAttachedMedia([]);
-    setError(null);
-    setEditorOpen(true);
-    if (options?.autoStartVoice) {
-      void startVoiceAutoCapture();
-    }
   };
 
-  const openEditEditor = (m: MemoryItem) => {
-    setEditingId(m.id);
+  const applyMemoryFieldsFromItem = (m: MemoryItem) => {
     setTitle(m.title);
     setContent(m.content);
     setMemoryDate(m.memoryDate);
@@ -753,7 +892,111 @@ export function MemoriesModule() {
     setSentimentScore(m.sentimentScore ?? null);
     setSentimentRationale(m.sentimentRationale || '');
     setAttachedMedia(m.media);
+  };
+
+  const applyMemoryFieldsFromDraft = (draft: MemoryEntryDraft) => {
+    setTitle(draft.title || '');
+    setContent(draft.content || '');
+    setMemoryDate(draft.memoryDate || new Date().toLocaleDateString('en-CA'));
+    setLocationName(draft.locationName || '');
+    setLatitude(draft.latitude || '');
+    setLongitude(draft.longitude || '');
+    setMood(draft.mood || 'Reflective');
+    setCategory(draft.category || 'Personal');
+    setCustomCategory(draft.customCategory || '');
+    setEditorTags(Array.isArray(draft.editorTags) ? draft.editorTags : []);
+    setEditorTagDraft(draft.editorTagDraft || '');
+    setPeopleInput(draft.peopleInput || '');
+    setCollectionId(draft.collectionId || '');
+    setAiExcluded(Boolean(draft.aiExcluded));
+    setAiSummary(draft.aiSummary || '');
+    setSentimentTone(draft.sentimentTone || '');
+    setEmotionalImpact(draft.emotionalImpact || '');
+    setSentimentScore(typeof draft.sentimentScore === 'number' ? draft.sentimentScore : null);
+    setSentimentRationale(draft.sentimentRationale || '');
+    setAttachedMedia(Array.isArray(draft.attachedMedia) ? draft.attachedMedia : []);
+  };
+
+  const closeEditor = () => {
+    pendingDraftFlushRef.current?.();
+    cancelVoiceAutoCapture();
+    setVoiceAutoError(null);
+    setEditorOpen(false);
+    refreshSavedNewDraftPreview();
+  };
+
+  const discardCurrentDraft = () => {
+    clearEntryDraft(activeMemoryDraftKey);
+    setDraftStatus('idle');
+    setDraftSavedAt(null);
+    setRestoredDraftNotice(null);
+    if (editingId && editingTargetMemoryRef.current) {
+      applyMemoryFieldsFromItem(editingTargetMemoryRef.current);
+    } else {
+      applyBlankMemoryFields();
+      setSavedNewDraftPreview(null);
+    }
+  };
+
+  const openNewEditor = (options?: { autoStartVoice?: boolean }) => {
+    cancelVoiceAutoCapture();
+    setVoiceAutoError(null);
+    editingTargetMemoryRef.current = null;
+    setEditingId(null);
     setError(null);
+    const existingDraft = !options?.autoStartVoice
+      ? readEntryDraft<MemoryEntryDraft>(newMemoryDraftKey)
+      : null;
+
+    if (existingDraft && hasMeaningfulMemoryDraft(existingDraft)) {
+      applyMemoryFieldsFromDraft(existingDraft);
+      setDraftStatus('saved');
+      setDraftSavedAt(existingDraft.updatedAt);
+      const savedLabel = formatDraftSavedTime(existingDraft.updatedAt);
+      setRestoredDraftNotice(
+        savedLabel
+          ? `Restored your auto-saved memory draft (${savedLabel}).`
+          : 'Restored your auto-saved memory draft.'
+      );
+    } else {
+      applyBlankMemoryFields();
+      setDraftStatus('idle');
+      setDraftSavedAt(null);
+      setRestoredDraftNotice(null);
+    }
+
+    setEditorOpen(true);
+    if (options?.autoStartVoice) {
+      void startVoiceAutoCapture();
+    }
+  };
+
+  const openEditEditor = (m: MemoryItem) => {
+    cancelVoiceAutoCapture();
+    setVoiceAutoError(null);
+    editingTargetMemoryRef.current = m;
+    setEditingId(m.id);
+    setError(null);
+
+    const editDraftKey = buildEntryDraftKey('memory', user?.id, m.id);
+    const existingDraft = readEntryDraft<MemoryEntryDraft>(editDraftKey);
+    if (existingDraft && hasMeaningfulMemoryDraft(existingDraft)) {
+      applyMemoryFieldsFromDraft(existingDraft);
+      setDraftStatus('saved');
+      setDraftSavedAt(existingDraft.updatedAt);
+      const savedLabel = formatDraftSavedTime(existingDraft.updatedAt);
+      setRestoredDraftNotice(
+        savedLabel
+          ? `Restored your unsaved edits (${savedLabel}).`
+          : 'Restored your unsaved edits.'
+      );
+    } else {
+      applyMemoryFieldsFromItem(m);
+      setDraftStatus('idle');
+      setDraftSavedAt(null);
+      setRestoredDraftNotice(null);
+    }
+
     setEditorOpen(true);
   };
 
@@ -933,6 +1176,11 @@ export function MemoriesModule() {
           payload,
           label: `Memory: ${payload.title}`,
         });
+        clearEntryDraft(activeMemoryDraftKey);
+        setDraftStatus('idle');
+        setDraftSavedAt(null);
+        setRestoredDraftNotice(null);
+        refreshSavedNewDraftPreview();
         setEditorOpen(false);
         return;
       }
@@ -949,6 +1197,11 @@ export function MemoriesModule() {
           body: JSON.stringify(payload),
         });
       }
+      clearEntryDraft(activeMemoryDraftKey);
+      setDraftStatus('idle');
+      setDraftSavedAt(null);
+      setRestoredDraftNotice(null);
+      refreshSavedNewDraftPreview();
       setEditorOpen(false);
       await loadMemories();
     } catch (err) {
@@ -1270,6 +1523,46 @@ export function MemoriesModule() {
           </button>
         </div>
       </div>
+
+      {!editorOpen && savedNewDraftPreview && hasMeaningfulMemoryDraft(savedNewDraftPreview) && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+          <div className="min-w-0 space-y-0.5">
+            <div className="font-semibold text-emerald-800 dark:text-emerald-200 flex items-center gap-1.5">
+              <Check className="w-3.5 h-3.5 shrink-0" />
+              <span>Unsaved memory draft preserved automatically</span>
+              {formatDraftSavedTime(savedNewDraftPreview.updatedAt) && (
+                <span className="font-mono text-[11px] font-normal opacity-80">
+                  · {formatDraftSavedTime(savedNewDraftPreview.updatedAt)}
+                </span>
+              )}
+            </div>
+            <p className="text-ink-secondary truncate">
+              {savedNewDraftPreview.title.trim() ||
+                savedNewDraftPreview.content.trim().slice(0, 90) ||
+                'Draft ready to resume'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                clearEntryDraft(newMemoryDraftKey);
+                setSavedNewDraftPreview(null);
+              }}
+              className="rounded-lg border border-hairline-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary hover:text-ink"
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              onClick={() => openNewEditor()}
+              className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+            >
+              Resume Draft
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Horizontal Chronological Timeline Visualization */}
       <HorizontalMemoryTimeline
@@ -2618,19 +2911,62 @@ export function MemoriesModule() {
             onSubmit={handleSaveMemory}
             className="w-full max-w-2xl rounded-2xl border border-hairline-strong bg-surface p-4 sm:p-6 space-y-4 my-4 sm:my-8"
           >
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-xl font-bold text-ink">
-                {editingId ? 'Edit Memory' : 'Capture New Memory'}
-              </h2>
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <h2 className="font-display text-xl font-bold text-ink">
+                  {editingId ? 'Edit Memory' : 'Capture New Memory'}
+                </h2>
+                {draftStatus !== 'idle' && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-medium">
+                      {draftStatus === 'saving' ? (
+                        <>
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          Auto-saving draft...
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-3 h-3" />
+                          Draft auto-saved locally
+                          {formatDraftSavedTime(draftSavedAt)
+                            ? ` · ${formatDraftSavedTime(draftSavedAt)}`
+                            : ''}
+                        </>
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={discardCurrentDraft}
+                      className="text-ink-muted hover:text-rose-500 underline underline-offset-2"
+                    >
+                      {editingId ? 'Revert edits' : 'Discard draft'}
+                    </button>
+                  </div>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={closeEditor}
                 aria-label="Close memory editor"
-                className="p-1.5 text-ink-muted hover:text-ink"
+                className="p-1.5 text-ink-muted hover:text-ink shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {restoredDraftNotice && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
+                <span>{restoredDraftNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setRestoredDraftNotice(null)}
+                  className="shrink-0 hover:opacity-80"
+                  aria-label="Dismiss restored draft notice"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             {!editingId && (
               <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 p-3.5 space-y-2.5">

@@ -1067,7 +1067,10 @@ export async function handleStandaloneApiRequest<T>(
 
   if (pathname === '/memories/tags/rename' && method === 'PUT') {
     const oldTag = String(body.oldTag || '').trim();
-    const newTag = String(body.newTag || '').trim().replace(/^#+/, '');
+    const newTag = String(body.newTag || '').trim().replace(/^#+/, '').slice(0, 40);
+    if (!oldTag || !newTag) {
+      throw new Error('Both existing and new tag names are required.');
+    }
     let updatedCount = 0;
     for (const m of db.memories) {
       if (m.userId !== user.id) continue;
@@ -1221,8 +1224,11 @@ export async function handleStandaloneApiRequest<T>(
         size_bytes: med.sizeBytes,
         transcript: med.transcript,
       }));
-    const title = String(body.title || '').trim() || 'Untitled Memory';
+    const title = String(body.title || '').trim();
     const content = String(body.content || '').trim();
+    if (!title || !content) {
+      throw new Error('Memory title and content are required.');
+    }
     const aiExcluded = Boolean(body.aiExcluded);
     let resolvedMood = String(body.mood || 'Reflective');
     let resolvedTone = String(body.sentimentTone || '');
@@ -1578,18 +1584,26 @@ export async function handleStandaloneApiRequest<T>(
   }
 
   if (pathname === '/dreams' && method === 'POST') {
+    const dreamTitle = String(body.title || '').trim();
+    const dreamContent = String(body.content || '').trim();
+    if (!dreamTitle || !dreamContent) {
+      throw new Error('Dream title and description are required.');
+    }
     const d: DreamItem & { userId: string } = {
       id: uid('drm'),
       userId: user.id,
-      title: String(body.title || 'Untitled Dream'),
-      content: String(body.content || ''),
+      title: dreamTitle.slice(0, 160),
+      content: dreamContent,
       dreamDate: String(body.dreamDate || todayIso()),
-      emotion: String(body.emotion || 'Curious'),
+      emotion: String(body.emotion || 'Wonder'),
       location: String(body.location || ''),
       category: String(body.category || 'Lucid'),
-      vividness: Number(body.vividness || 3),
+      vividness:
+        body.vividness !== undefined && body.vividness !== null && Number.isFinite(Number(body.vividness))
+          ? Math.min(Math.max(Math.round(Number(body.vividness)), 1), 5)
+          : 3,
       isRecurring: Boolean(body.isRecurring),
-      tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
+      tags: Array.isArray(body.tags) ? body.tags.map((t) => String(t).trim()).filter(Boolean) : [],
       imageMediaId: body.imageMediaId ? String(body.imageMediaId) : null,
       voiceMediaId: body.voiceMediaId ? String(body.voiceMediaId) : null,
       transcript: String(body.transcript || ''),
@@ -1607,16 +1621,36 @@ export async function handleStandaloneApiRequest<T>(
     const drm = db.dreams.find((d) => d.id === id && d.userId === user.id);
     if (!drm) throw new Error('Dream not found.');
     if (method === 'PUT') {
+      const nextTitle = body.title !== undefined ? String(body.title).trim() : drm.title.trim();
+      const nextContent = body.content !== undefined ? String(body.content).trim() : drm.content.trim();
+      if (!nextTitle || !nextContent) {
+        throw new Error('Dream title and description cannot be empty.');
+      }
       Object.assign(drm, {
-        title: body.title !== undefined ? String(body.title) : drm.title,
-        content: body.content !== undefined ? String(body.content) : drm.content,
+        title: nextTitle.slice(0, 160),
+        content: nextContent,
         dreamDate: body.dreamDate !== undefined ? String(body.dreamDate) : drm.dreamDate,
         emotion: body.emotion !== undefined ? String(body.emotion) : drm.emotion,
         location: body.location !== undefined ? String(body.location) : drm.location,
         category: body.category !== undefined ? String(body.category) : drm.category,
-        vividness: body.vividness !== undefined ? Number(body.vividness) : drm.vividness,
+        vividness:
+          body.vividness !== undefined && body.vividness !== null && Number.isFinite(Number(body.vividness))
+            ? Math.min(Math.max(Math.round(Number(body.vividness)), 1), 5)
+            : drm.vividness,
         isRecurring: body.isRecurring !== undefined ? Boolean(body.isRecurring) : drm.isRecurring,
-        tags: Array.isArray(body.tags) ? body.tags.map(String) : drm.tags,
+        tags: Array.isArray(body.tags)
+          ? body.tags.map((t) => String(t).trim()).filter(Boolean)
+          : drm.tags,
+        imageMediaId:
+          body.imageMediaId !== undefined
+            ? (body.imageMediaId ? String(body.imageMediaId) : null)
+            : drm.imageMediaId,
+        voiceMediaId:
+          body.voiceMediaId !== undefined
+            ? (body.voiceMediaId ? String(body.voiceMediaId) : null)
+            : drm.voiceMediaId,
+        aiReflection:
+          body.aiReflection !== undefined ? String(body.aiReflection) : drm.aiReflection,
         updatedAt: nowIso(),
       });
       saveDb(db);
