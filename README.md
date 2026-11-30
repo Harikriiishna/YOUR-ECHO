@@ -11,7 +11,6 @@
 <br />
 
 [![React 19](https://img.shields.io/badge/React-19-141022?style=for-the-badge&logo=react&logoColor=61DAFB)](https://react.dev/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-Strict-141022?style=for-the-badge&logo=typescript&logoColor=3178C6)](https://www.typescriptlang.org/)
 [![Tailwind CSS v4](https://img.shields.io/badge/Tailwind-v4-141022?style=for-the-badge&logo=tailwindcss&logoColor=38BDF8)](https://tailwindcss.com/)
 [![Recharts](https://img.shields.io/badge/Recharts-3.x-141022?style=for-the-badge&logo=chartdotjs&logoColor=E11D48)](https://recharts.org/)
 [![Express 4](https://img.shields.io/badge/Express-4.x-141022?style=for-the-badge&logo=express&logoColor=FFFFFF)](https://expressjs.com/)
